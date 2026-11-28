@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Image from 'next/image'
 import { BUTTON_PRIMARY, BUTTON_SECONDARY } from '@/components/ui/Button'
 import { cardClass } from '@/components/ui/Card'
@@ -55,6 +55,21 @@ export default function RestOverlay({
   onPickNext: () => void
 }) {
   const [now, setNow] = useState(() => Date.now())
+  const skipRef = useRef<HTMLButtonElement>(null)
+
+  // 대화상자처럼: 뜨면 건너뛰기에 초점을 두고(가려진 버튼에 남지 않게), Esc 는 건너뛰기와 같다.
+  useEffect(() => {
+    skipRef.current?.focus()
+  }, [])
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      onSkip()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onSkip])
 
   useEffect(() => {
     if (finished) return
@@ -80,6 +95,7 @@ export default function RestOverlay({
     <div
       data-testid="rest-panel"
       role="dialog"
+      aria-modal="true"
       aria-label="휴식 타이머"
       className="enter-y fixed inset-0 z-[60] flex flex-col items-center overflow-y-auto bg-bg px-4"
       style={{
@@ -184,7 +200,7 @@ export default function RestOverlay({
           </p>
         )}
 
-        <button type="button" onClick={onSkip} className={`${BUTTON_PRIMARY} w-full`}>
+        <button ref={skipRef} type="button" onClick={onSkip} className={`${BUTTON_PRIMARY} w-full`}>
           건너뛰기
         </button>
 

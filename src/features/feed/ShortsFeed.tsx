@@ -159,9 +159,15 @@ export default function ShortsFeed({
    * 방법이 없었다. 영상 위로 포커스가 넘어간 뒤(=YouTube iframe 안)에는 키 이벤트가
    * 이쪽으로 오지 않는다. 그건 iframe 경계라 어쩔 수 없고, 화살표 버튼으로 보완한다.
    */
+  // 쉬는 동안 영상은 오버레이 밑에 가려진다. 재생하면 소리만 들리고, 짧은 영상은 휴식 중에 끝나
+  // 휴식이 끝났을 때 운동 대신 "다음으로" 안내가 보인다. 그래서 쉬는 동안은 재생하지 않는다.
+  const resting = rest.run !== null
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      // 휴식 화면이 덮고 있으면 가려진 영상을 넘기지 않는다(Esc 는 오버레이가 받는다).
+      if (resting) return
 
       switch (event.key) {
         case 'ArrowDown':
@@ -186,7 +192,7 @@ export default function ShortsFeed({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [activeIndex, goTo, videos.length])
+  }, [activeIndex, goTo, videos.length, resting])
 
   const atFirst = activeIndex <= 0
   const atLast = activeIndex >= videos.length - 1
@@ -217,6 +223,7 @@ export default function ShortsFeed({
     <div data-feed-root="" className="relative h-dvh bg-black">
       <div
         ref={containerRef}
+        inert={resting}
         className="scrollbar-none h-dvh snap-y snap-mandatory overflow-y-scroll overscroll-contain"
       >
         {videos.map((video, index) => (
@@ -233,7 +240,7 @@ export default function ShortsFeed({
               video={video}
               index={index}
               active={Math.abs(index - activeIndex) <= MOUNT_WINDOW}
-              autoplay={index === activeIndex}
+              autoplay={index === activeIndex && !resting}
               onEnded={handleEnded}
             />
           </div>

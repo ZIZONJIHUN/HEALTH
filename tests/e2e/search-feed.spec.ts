@@ -725,20 +725,34 @@ test('마지막 운동이 끝나면 자동 휴식 대신 루틴 완료', async (
   await expect(page.getByTestId('rest-panel')).toHaveCount(0)
 })
 
-test('쉬는 중에 영상이 끝나도 휴식을 다시 걸지 않는다', async ({ page }) => {
-  await page.clock.install()
-  await fakeYouTubePlayer(page)
-  const { routineId } = await makeRoutine(page, '겹침 루틴', 3)
+test('쉬는 동안에는 가려진 영상이 재생되지 않고, 휴식이 끝나면 다시 재생된다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '멈춤 루틴', 3)
   await page.goto(`/feed?routine=${routineId}&i=0`)
-  await setAutoRest(page, true)
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(1)
 
   await page.getByTestId('start-rest').click()
-  await page.clock.runFor(20_000)
-  const before = Number(await page.getByTestId('rest-ring').getAttribute('data-fraction'))
-  expect(before).toBeLessThan(0.9)
+  await expect(page.getByTestId('rest-panel')).toBeVisible()
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(0)
+  // 다음 운동으로 넘겨도 가려진 채로 재생되지 않는다.
+  await page.getByTestId('rest-next').click()
+  await expect(page.getByText('2 / 3')).toBeVisible()
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(0)
 
-  await endVideo(page, 0)
-  await page.clock.runFor(500)
-  const after = Number(await page.getByTestId('rest-ring').getAttribute('data-fraction'))
-  expect(after).toBeLessThanOrEqual(before)
+  await page.getByRole('button', { name: '건너뛰기' }).click()
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(1)
+})
+
+test('휴식 화면은 키보드로도 대화상자처럼 동작한다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '키보드 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+
+  await expect(page.getByRole('button', { name: '건너뛰기' })).toBeFocused()
+  await expect(page.getByTestId('rest-panel')).toHaveAttribute('aria-modal', 'true')
+  // 가려진 영상은 화살표로 넘어가지 않는다.
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByText('1 / 3')).toBeVisible()
+  // Esc 는 건너뛰기와 같다.
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
 })

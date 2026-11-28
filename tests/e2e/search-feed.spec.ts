@@ -637,3 +637,108 @@ test('좁은 화면에서도 시간 칩이 한 줄이다', async ({ page }) => {
   expect(new Set(boxes.map((b) => b.top)).size).toBe(1)
   for (const box of boxes) expect(box.right).toBeLessThanOrEqual(360)
 })
+
+/**
+ * YouTube 임베드 대신 끝 신호를 마음대로 보낼 수 있는 가짜 플레이어를 띄운다.
+ * useVideoEnded 의 규약(readPlayerMessage)을 그대로 따른다: 부모가 보낸 'listening' 의 id 로
+ * infoDelivery 를 돌려보내고, playerState 0 이 "끝" 이다. 주소가 youtube.com 이라 origin 검사도 통과한다.
+ */
+async function fakeYouTubePlayer(page: Page) {
+  await page.route('https://www.youtube.com/embed/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><script>
+        let id = null
+        const send = (state) =>
+          parent.postMessage(JSON.stringify({ id, event: 'infoDelivery', info: { playerState: state } }), '*')
+        addEventListener('message', (event) => {
+          try {
+            const data = JSON.parse(event.data)
+            if (data.event === 'listening') { id = data.id; send(1) }
+          } catch {}
+        })
+        window.__ready = () => id !== null
+        window.__endVideo = () => send(0)
+      </script>`,
+    }),
+  )
+}
+
+/** index 번째 슬라이드의 영상을 끝낸다. 그 슬라이드가 지금 재생 중이어야 한다(autoplay iframe). */
+async function endVideo(page: Page, index: number) {
+  const iframe = page.getByTestId('feed-slide').nth(index).locator('iframe[src*="autoplay=1"]')
+  const frame = (await (await iframe.elementHandle())!.contentFrame())!
+  await expect.poll(() => frame.evaluate(() => (window as unknown as { __ready(): boolean }).__ready())).toBe(true)
+  await frame.evaluate(() => (window as unknown as { __endVideo(): void }).__endVideo())
+}
+
+/** 타이머를 열어 자동 시작 체크를 켜거나 끄고 닫는다. */
+async function setAutoRest(page: Page, on: boolean) {
+  await page.getByTestId('start-rest').click()
+  await page.getByLabel('영상이 끝나면 휴식 자동 시작').setChecked(on)
+  await page.getByRole('button', { name: '건너뛰기' }).click()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+}
+
+test('자동 시작을 켜면 영상이 끝날 때 휴식이 시작된다', async ({ page }) => {
+  await fakeYouTubePlayer(page)
+  const { routineId } = await makeRoutine(page, '자동 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await setAutoRest(page, true)
+
+  await endVideo(page, 0)
+  await expect(page.getByTestId('rest-panel')).toBeVisible()
+  await expect(page.getByTestId('rest-next')).toContainText(await routineTitle(page, 1))
+})
+
+test('자동 시작은 새로고침 뒤에도 켜져 있다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '기억 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await setAutoRest(page, true)
+  await page.reload()
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByLabel('영상이 끝나면 휴식 자동 시작')).toBeChecked()
+})
+
+test('꺼져 있으면 영상이 끝나도 휴식이 뜨지 않는다', async ({ page }) => {
+  await fakeYouTubePlayer(page)
+  const { routineId } = await makeRoutine(page, '수동 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await endVideo(page, 0)
+  // 끝 신호가 처리됐다는 표시(다음 영상 안내)가 뜬 뒤에도 휴식은 없다.
+  await expect(page.getByTestId('next-up')).toBeVisible()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+})
+
+test('마지막 운동이 끝나면 자동 휴식 대신 루틴 완료', async ({ page }) => {
+  await fakeYouTubePlayer(page)
+  const { routineId } = await makeRoutine(page, '완료 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await setAutoRest(page, true)
+  await expect(async () => {
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByText('2 / 2')).toBeVisible({ timeout: 1000 })
+  }).toPass()
+
+  await endVideo(page, 1)
+  await expect(page.getByTestId('workout-recorded')).toBeVisible()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+})
+
+test('쉬는 중에 영상이 끝나도 휴식을 다시 걸지 않는다', async ({ page }) => {
+  await page.clock.install()
+  await fakeYouTubePlayer(page)
+  const { routineId } = await makeRoutine(page, '겹침 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await setAutoRest(page, true)
+
+  await page.getByTestId('start-rest').click()
+  await page.clock.runFor(20_000)
+  const before = Number(await page.getByTestId('rest-ring').getAttribute('data-fraction'))
+  expect(before).toBeLessThan(0.9)
+
+  await endVideo(page, 0)
+  await page.clock.runFor(500)
+  const after = Number(await page.getByTestId('rest-ring').getAttribute('data-fraction'))
+  expect(after).toBeLessThanOrEqual(before)
+})

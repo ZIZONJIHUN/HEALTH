@@ -6,7 +6,7 @@ import { recordView } from '@/features/history/history'
 import { iconButtonClass } from '@/components/ui/IconButton'
 import { BUTTON_PRIMARY } from '@/components/ui/Button'
 import { FEED_PLAYER_BOX } from '@/features/feed/feedPlayerBox'
-import { autoCompletesOnEnd } from '@/features/feed/routineEnd'
+import { autoCompletesOnEnd, autoStartsRest } from '@/features/feed/routineEnd'
 import { ArrowRight, CaretDown, CaretUp, ICON_WEIGHT, X } from '@/components/ui/icons'
 import RestOverlay, { type RestNext } from '@/features/routines/RestOverlay'
 import { StartRestButton, useAutoRest, useRestRun } from '@/features/routines/RestTimerControls'
@@ -71,6 +71,14 @@ export default function ShortsFeed({
   // 휴식은 슬라이드를 넘겨도 이어져야 해서 슬라이드가 아니라 여기서 든다.
   const rest = useRestRun()
   const [autoRest, setAutoRest] = useAutoRest()
+  /*
+    영상 끝 처리(handleEnded)가 읽는 최신 값. 의존성에 넣으면 쉬기 시작할 때마다 handleEnded 의
+    참조가 바뀌고, FeedSlide 의 종료 감지 구독이 끊겼다 다시 붙는다.
+  */
+  const autoRestRef = useRef({ enabled: autoRest, resting: false, start: rest.start, restFor })
+  useEffect(() => {
+    autoRestRef.current = { enabled: autoRest, resting: rest.run !== null, start: rest.start, restFor }
+  })
 
   // 부르는 쪽이 인라인 화살표를 넘겨도 종료 감지 구독(handleEnded)이 흔들리지 않게 최신 값만 ref 로 든다.
   const onCompleteRef = useRef(onRoutineComplete)
@@ -124,6 +132,14 @@ export default function ShortsFeed({
       // 처음부터 재생한 루틴의 마지막 운동이 끝까지 재생됐다 = 루틴을 끝냈다. 버튼 없이도 기록한다.
       if (autoCompletesOnEnd({ routineMode, startIndex: initialIndex, index, lastIndex })) {
         completeRoutine()
+      }
+      // 사용자가 켠 경우만, 끝난 운동의 휴식 시간으로 쉬기 시작한다(설계 2026-11-28).
+      const auto = autoRestRef.current
+      if (
+        auto.restFor &&
+        autoStartsRest({ enabled: auto.enabled, routineMode, index, lastIndex, resting: auto.resting })
+      ) {
+        auto.start(auto.restFor(index), index)
       }
     },
     [routineMode, initialIndex, lastIndex, completeRoutine],

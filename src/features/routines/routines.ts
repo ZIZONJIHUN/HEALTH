@@ -558,3 +558,33 @@ export function isGuestKept(userId: string): boolean {
 export function markGuestKept(userId: string): void {
   writeMemo(KEPT_GUEST_PREFIX + userId, '1')
 }
+
+/**
+ * 휴식 자동 시작 설정(루틴 재생에서 영상이 끝나면 휴식을 저절로 시작). 기본은 꺼짐 — 키가 없으면
+ * 꺼짐이고, 끄면 키를 지운다. 기기 설정이라 계정과 동기화하지 않는다.
+ * 저장소가 던지는 브라우저에서는 늘 꺼짐으로 읽힌다(켜기는 조용히 실패하고 화면은 그대로 꺼짐).
+ */
+const AUTO_REST_KEY = 'health-shorts:rest:auto-start'
+const autoRestListeners = new Set<() => void>()
+
+export function loadAutoRest(): boolean {
+  return readMemo(AUTO_REST_KEY) === '1'
+}
+
+export function saveAutoRest(on: boolean): void {
+  writeMemo(AUTO_REST_KEY, on ? '1' : null)
+  for (const listener of autoRestListeners) listener()
+}
+
+/** 같은 탭의 변경과 다른 탭의 변경(storage 이벤트)을 함께 알린다. */
+export function subscribeAutoRest(listener: () => void): () => void {
+  autoRestListeners.add(listener)
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === AUTO_REST_KEY) listener()
+  }
+  window.addEventListener('storage', onStorage)
+  return () => {
+    autoRestListeners.delete(listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}

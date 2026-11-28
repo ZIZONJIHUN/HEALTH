@@ -530,3 +530,60 @@ describe('루틴 저장소', () => {
     expect(m.getActiveOwner()).toBeNull()
   })
 })
+
+describe('자동 휴식 설정', () => {
+  beforeEach(() => {
+    installBrowserStub()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('처음에는 꺼져 있다 — 기본은 직접 시작', async () => {
+    const { loadAutoRest } = await freshModule()
+    expect(loadAutoRest()).toBe(false)
+  })
+
+  it('켜고 끄면 읽는 값이 따라 바뀌고 구독자에게 알린다', async () => {
+    const { loadAutoRest, saveAutoRest, subscribeAutoRest } = await freshModule()
+    const listener = vi.fn()
+    subscribeAutoRest(listener)
+
+    saveAutoRest(true)
+    expect(loadAutoRest()).toBe(true)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    saveAutoRest(false)
+    expect(loadAutoRest()).toBe(false)
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('새로 불러와도(새로고침) 켠 상태가 남는다', async () => {
+    const first = await freshModule()
+    first.saveAutoRest(true)
+    const second = await freshModule()
+    expect(second.loadAutoRest()).toBe(true)
+  })
+
+  it('저장소 접근이 던지는 브라우저에서는 꺼짐으로 읽고, 켜기가 던지지 않는다', async () => {
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: () => {
+          throw new DOMException('SecurityError')
+        },
+        setItem: () => {
+          throw new DOMException('SecurityError')
+        },
+        removeItem: () => {
+          throw new DOMException('SecurityError')
+        },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+    const { loadAutoRest, saveAutoRest } = await freshModule()
+    expect(loadAutoRest()).toBe(false)
+    expect(() => saveAutoRest(true)).not.toThrow()
+  })
+})

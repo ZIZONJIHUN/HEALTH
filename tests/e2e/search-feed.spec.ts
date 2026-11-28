@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 test('보안 헤더가 응답에 붙는다', async ({ page }) => {
   // 헤더는 화면에 보이지 않아서, 확인하는 테스트가 없으면 설정이 사라져도 아무도 모른다.
@@ -512,4 +512,128 @@ test('재생 중 다른 탭에서 루틴이 줄어도 재생 화면이 살아 �
   await expect(page.getByText('1 / 1')).toBeVisible()
   await expect(page.getByTestId('start-rest')).toBeVisible()
   await expect(page.getByTestId('finish-workout')).toBeVisible()
+})
+
+/**
+ * 검색 결과 앞쪽 count 개를 담은 루틴을 만들고 그 id 를 돌려준다.
+ */
+async function makeRoutine(page: Page, name: string, count: number) {
+  await page.goto('/?q=스쿼트')
+  for (let n = 0; n < count; n += 1) {
+    await page.getByTestId('add-to-routine').nth(n).click()
+    if (n === 0) {
+      await page.getByRole('button', { name: '새 루틴 만들기' }).click()
+      await page.getByLabel('새 루틴 이름').fill(name)
+      await page.getByRole('button', { name: '만들고 담기' }).click()
+    } else {
+      await page.getByRole('button', { name: new RegExp(`^${name}`) }).click()
+    }
+  }
+  const routineId = await page.evaluate(
+    () => JSON.parse(window.localStorage.getItem('health-shorts:routines:v2')!)[0].id as string,
+  )
+  return { routineId }
+}
+
+/** 루틴 n 번째(0부터) 운동 제목. 저장소에서 읽는다 — 카드 문구에 기대지 않게. */
+async function routineTitle(page: Page, n: number): Promise<string> {
+  return page.evaluate(
+    (i) => JSON.parse(window.localStorage.getItem('health-shorts:routines:v2')!)[0].items[i].title as string,
+    n,
+  )
+}
+
+test('휴식은 화면 전체 원형 타이머로 뜨고 다음 운동을 보여준다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '세 운동', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+
+  const panel = page.getByTestId('rest-panel')
+  await expect(panel).toBeVisible()
+  const viewport = page.viewportSize()!
+  const box = (await panel.boundingBox())!
+  expect(Math.round(box.width)).toBe(viewport.width)
+  expect(Math.round(box.height)).toBe(viewport.height)
+  await expect(page.getByTestId('rest-ring')).toBeVisible()
+  await expect(page.getByTestId('rest-next')).toContainText(await routineTitle(page, 1))
+  await expect(page.getByTestId('rest-next')).toContainText('2 / 3')
+
+  // 뒤로·홈 버튼은 덮여 있다 — 나가려면 건너뛰기.
+  const home = (await page.getByTestId('home-button').boundingBox())!
+  const covered = await page.evaluate(
+    ([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="rest-panel"]') !== null,
+    [home.x + home.width / 2, home.y + home.height / 2],
+  )
+  expect(covered).toBe(true)
+})
+
+test('칩을 누르면 그 시간으로 다시 센다 — 루틴 값은 그대로', async ({ page }) => {
+  await page.clock.install()
+  const { routineId } = await makeRoutine(page, '칩 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  const saved = await page.getByTestId('start-rest').innerText()
+  await page.getByTestId('start-rest').click()
+
+  await page.getByRole('button', { name: '2:00', exact: true }).click()
+  await expect(page.getByTestId('rest-panel')).toContainText('2:00')
+  await expect(page.getByRole('button', { name: '2:00', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await page.getByRole('button', { name: '건너뛰기' }).click()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+  await expect(page.getByTestId('start-rest')).toHaveText(saved)
+})
+
+test('다음 운동을 누르면 그 영상으로 넘어가고 휴식은 계속된다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '넘기는 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+  await page.getByTestId('rest-next').click()
+  await expect(page.getByText('2 / 3')).toBeVisible()
+  await expect(page.getByTestId('rest-panel')).toBeVisible()
+})
+
+test('마지막 운동에서 쉬면 마지막 운동이에요', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '끝 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=1`)
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByTestId('rest-panel')).toContainText('마지막 운동이에요')
+  await expect(page.getByTestId('rest-next')).toHaveCount(0)
+})
+
+test('쉬는 중 다른 탭에서 다음 운동이 빠지면 마지막 운동이에요', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '줄어드는 휴식', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByTestId('rest-next')).toBeVisible()
+
+  await page.evaluate(() => {
+    const key = 'health-shorts:routines:v2'
+    const routines = JSON.parse(window.localStorage.getItem(key)!)
+    routines[0].items = routines[0].items.slice(0, 1)
+    window.localStorage.setItem(key, JSON.stringify(routines))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+  })
+  await expect(page.getByTestId('rest-panel')).toContainText('마지막 운동이에요')
+})
+
+test('좁은 화면에서도 시간 칩이 한 줄이다', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  const { routineId } = await makeRoutine(page, '좁은 루틴', 1)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByRole('button', { name: '3:00', exact: true })).toBeVisible()
+  // 한 번에 잰다 — 오버레이가 들어오는 애니메이션 중에 하나씩 재면 칩마다 y 가 다르게 읽힌다.
+  const boxes = await page.evaluate(() =>
+    ['0:30', '1:00', '1:30', '2:00', '3:00'].map((name) => {
+      const chip = [...document.querySelectorAll('[data-testid="rest-panel"] button')].find(
+        (el) => el.textContent === name,
+      )!
+      const rect = chip.getBoundingClientRect()
+      return { top: Math.round(rect.top), right: rect.right }
+    }),
+  )
+  expect(new Set(boxes.map((b) => b.top)).size).toBe(1)
+  for (const box of boxes) expect(box.right).toBeLessThanOrEqual(360)
 })

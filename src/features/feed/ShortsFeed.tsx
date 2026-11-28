@@ -8,7 +8,8 @@ import { BUTTON_PRIMARY } from '@/components/ui/Button'
 import { FEED_PLAYER_BOX } from '@/features/feed/feedPlayerBox'
 import { autoCompletesOnEnd } from '@/features/feed/routineEnd'
 import { ArrowRight, CaretDown, CaretUp, ICON_WEIGHT, X } from '@/components/ui/icons'
-import { RestPanel, StartRestButton, useRestRun } from '@/features/routines/RestTimerControls'
+import RestOverlay, { type RestNext } from '@/features/routines/RestOverlay'
+import { StartRestButton, useAutoRest, useRestRun } from '@/features/routines/RestTimerControls'
 import type { ShortVideo } from '@/lib/types'
 
 /** 현재 슬라이드 기준 앞뒤 몇 개까지 iframe을 마운트할지. */
@@ -69,6 +70,7 @@ export default function ShortsFeed({
 
   // 휴식은 슬라이드를 넘겨도 이어져야 해서 슬라이드가 아니라 여기서 든다.
   const rest = useRestRun()
+  const [autoRest, setAutoRest] = useAutoRest()
 
   // 부르는 쪽이 인라인 화살표를 넘겨도 종료 감지 구독(handleEnded)이 흔들리지 않게 최신 값만 ref 로 든다.
   const onCompleteRef = useRef(onRoutineComplete)
@@ -180,6 +182,19 @@ export default function ShortsFeed({
   const showRoutineRow = showFinish || restSeconds != null
   const completeMessage = completeResult ? COMPLETE_MESSAGES[completeResult] : null
   const nextUp = videos.slice(activeIndex + 1, activeIndex + 1 + NEXT_UP_COUNT)
+  // 휴식의 "다음 운동" 은 휴식을 시작한 슬라이드의 다음이다. 쉬는 중 다른 탭에서 루틴이 줄어
+  // 그 항목이 사라졌으면 마지막 운동으로 보여준다.
+  const restFrom = rest.from
+  const restNextVideo = restFrom != null ? videos[restFrom + 1] : undefined
+  const restNext: RestNext | null =
+    restFrom != null && restNextVideo && restFor
+      ? {
+          video: restNextVideo,
+          restSeconds: restFor(restFrom + 1),
+          position: restFrom + 2,
+          count: videos.length,
+        }
+      : null
 
   return (
     // data-feed-root: globals.css 가 이 속성을 보고 바깥 스크롤과 스크롤바 자리를 끈다.
@@ -254,18 +269,12 @@ export default function ShortsFeed({
               className="absolute inset-x-0 flex flex-col gap-2 px-4"
               style={{ bottom: 'calc(max(1.5rem, env(safe-area-inset-bottom)) + 4.5rem)' }}
             >
-              {rest.run ? (
-                <RestPanel
-                  run={rest.run}
-                  finished={rest.finished}
-                  onAdjust={rest.adjust}
-                  onSkip={rest.skip}
-                  onElapsed={rest.elapse}
-                />
-              ) : null}
               <div className="flex flex-wrap items-center gap-2">
                 {restSeconds != null ? (
-                  <StartRestButton seconds={restSeconds} onStart={() => rest.start(restSeconds)} />
+                  <StartRestButton
+                    seconds={restSeconds}
+                    onStart={() => rest.start(restSeconds, activeIndex)}
+                  />
                 ) : null}
                 {!showFinish ? null : completeMessage ? (
                   <p
@@ -291,6 +300,23 @@ export default function ShortsFeed({
             </div>
           </div>
         </div>
+      ) : null}
+
+      {rest.run ? (
+        <RestOverlay
+          run={rest.run}
+          finished={rest.finished}
+          next={restNext}
+          autoStart={autoRest}
+          onAutoStart={setAutoRest}
+          onAdjust={rest.adjust}
+          onPreset={rest.restart}
+          onSkip={rest.skip}
+          onElapsed={rest.elapse}
+          onPickNext={() => {
+            if (restFrom != null) goTo(restFrom + 1)
+          }}
+        />
       ) : null}
 
       {endedIndex === activeIndex ? (

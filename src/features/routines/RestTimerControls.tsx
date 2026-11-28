@@ -1,13 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { BUTTON_SECONDARY } from '@/components/ui/Button'
 import { ICON_WEIGHT, Timer } from '@/components/ui/icons'
-import { formatRest, REST } from '@/features/routines/rest'
-import { adjustRest, remaining, startRest, type RestRun } from '@/features/routines/restTimer'
-
-/** 다시 그리는 간격. 1초로 하면 시작 시점에 따라 숫자가 최대 1초 늦게 바뀌어 보인다. */
-const TICK_MS = 250
+import { formatRest } from '@/features/routines/rest'
+import { adjustRest, startRest, type RestRun } from '@/features/routines/restTimer'
+import { loadAutoRest, saveAutoRest, subscribeAutoRest } from '@/features/routines/routines'
 /** "휴식 끝"을 보여주는 시간. 소리·진동을 못 받은 사람도 화면으로 알아챌 만큼만. */
 const DONE_MS = 2000
 const BEEP_SECONDS = 0.2
@@ -48,6 +46,8 @@ function beep(ctx: AudioContext | null) {
  */
 export function useRestRun() {
   const [run, setRun] = useState<RestRun | null>(null)
+  /** 휴식을 시작한 슬라이드. "다음 운동" 은 지금 보는 슬라이드가 아니라 이것의 다음이다. */
+  const [from, setFrom] = useState<number | null>(null)
   const [finished, setFinished] = useState(false)
   const audioRef = useRef<AudioContext | null>(null)
   /*
@@ -65,6 +65,7 @@ export function useRestRun() {
   const clear = useCallback(() => {
     elapsedRef.current = false
     setRun(null)
+    setFrom(null)
     setFinished(false)
     closeAudio()
   }, [closeAudio])
@@ -73,8 +74,11 @@ export function useRestRun() {
    * 반드시 클릭 핸들러에서 부른다. 모바일 브라우저는 사용자 동작 안에서 만든
    * AudioContext 만 소리를 내게 해 준다 — 끝나는 순간에 만들면 비프가 막힌다.
    * 쉬는 중에 다시 누르면 지금 슬라이드의 값으로 처음부터 다시 센다.
+   *
+   * 영상 끝의 자동 시작은 클릭 밖에서 부른다. 그때 만든 컨텍스트는 일부 휴대폰(특히 iOS)이
+   * 소리를 막는다 — 진동과 화면의 "휴식 끝" 은 그대로다(설계 2026-11-28 제약).
    */
-  const start = useCallback((seconds: number) => {
+  const start = useCallback((seconds: number, fromIndex: number) => {
     if (!audioRef.current) {
       const Ctor = audioContextCtor()
       try {
@@ -83,6 +87,14 @@ export function useRestRun() {
         audioRef.current = null
       }
     }
+    elapsedRef.current = false
+    setFinished(false)
+    setFrom(fromIndex)
+    setRun(startRest(seconds, Date.now()))
+  }, [])
+
+  /** 시간 칩. 이번 휴식만 그 시간으로 처음부터 다시 센다 — 시작한 슬라이드와 루틴 값은 그대로. */
+  const restart = useCallback((seconds: number) => {
     elapsedRef.current = false
     setFinished(false)
     setRun(startRest(seconds, Date.now()))
@@ -110,14 +122,13 @@ export function useRestRun() {
   // 루틴 화면을 떠나면 컨텍스트를 닫는다. 열어 두면 브라우저가 오디오 장치를 계속 잡는다.
   useEffect(() => closeAudio, [closeAudio])
 
-  return { run, finished, start, adjust, skip: clear, elapse }
+  return { run, from, finished, start, restart, adjust, skip: clear, elapse }
 }
 
-/** 90 → "1:30". 큰 숫자 하나로 읽혀야 해서 formatRest 의 "1분 30초" 대신 쓴다. */
-function clock(seconds: number): string {
-  const m = Math.floor(seconds / 60)
-  const s = seconds % 60
-  return `${m}:${String(s).padStart(2, '0')}`
+/** "영상이 끝나면 휴식 자동 시작" 설정. 서버 HTML 에는 저장소가 없으니 꺼짐으로 그린다. */
+export function useAutoRest(): [boolean, (on: boolean) => void] {
+  const on = useSyncExternalStore(subscribeAutoRest, loadAutoRest, () => false)
+  return [on, saveAutoRest]
 }
 
 export function StartRestButton({ seconds, onStart }: { seconds: number; onStart: () => void }) {
@@ -131,85 +142,5 @@ export function StartRestButton({ seconds, onStart }: { seconds: number; onStart
       <Timer size={15} weight={ICON_WEIGHT} aria-hidden />
       휴식 시작 · {formatRest(seconds)}
     </button>
-  )
-}
-
-/**
- * 쉬는 동안 뜨는 패널. 남은 초를 직접 세지 않고 끝나는 시각과 지금 시각의 차이를
- * 그때그때 계산한다(restTimer.ts 주석 참고). 그래서 다른 탭에 갔다 와도 맞다.
- */
-export function RestPanel({
-  run,
-  finished,
-  onAdjust,
-  onSkip,
-  onElapsed,
-}: {
-  run: RestRun
-  finished: boolean
-  onAdjust: (delta: number) => void
-  onSkip: () => void
-  onElapsed: () => void
-}) {
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (finished) return
-    const tick = () => {
-      const at = Date.now()
-      setNow(at)
-      if (remaining(run, at) === 0) onElapsed()
-    }
-    // 새 run(시작·조절) 직후에도 한 박자 늦지 않게 바로 한 번 센다.
-    const first = setTimeout(tick, 0)
-    const timer = setInterval(tick, TICK_MS)
-    return () => {
-      clearTimeout(first)
-      clearInterval(timer)
-    }
-  }, [run, finished, onElapsed])
-
-  const left = remaining(run, now)
-
-  return (
-    <div
-      data-testid="rest-panel"
-      role="timer"
-      aria-label="휴식 타이머"
-      className="pointer-events-auto w-full rounded-2xl border border-white/10 bg-black/70 p-4 backdrop-blur-md"
-    >
-      {finished ? (
-        <p role="status" className="py-3 text-center text-2xl font-bold text-accent">
-          휴식 끝
-        </p>
-      ) : (
-        <>
-          <p className="tabular text-center text-5xl font-bold tracking-tight text-text">
-            {clock(left)}
-          </p>
-          <div className="mt-3 flex justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => onAdjust(-REST.step)}
-              disabled={left <= REST.min}
-              className={`${BUTTON_SECONDARY} disabled:opacity-30`}
-            >
-              −10초
-            </button>
-            <button
-              type="button"
-              onClick={() => onAdjust(REST.step)}
-              disabled={left >= REST.max}
-              className={`${BUTTON_SECONDARY} disabled:opacity-30`}
-            >
-              +10초
-            </button>
-            <button type="button" onClick={onSkip} className={BUTTON_SECONDARY}>
-              건너뛰기
-            </button>
-          </div>
-        </>
-      )}
-    </div>
   )
 }

@@ -31,3 +31,12 @@ export function adjustRest(run: RestRun, deltaSeconds: number, now: number): Res
   if (change === 0) return run
   return { endsAt: run.endsAt + change * 1000, total: run.total + change }
 }
+
+/**
+ * 원형 표시의 남은 비율(0..1). remaining 과 달리 올림하지 않는다 — 원은 초 단위로 툭툭 끊기지
+ * 않고 부드럽게 줄어야 한다. 분모는 ±10초·칩으로 바뀐 total 이다.
+ */
+export function restFraction(run: RestRun, now: number): number {
+  if (run.total <= 0) return 0
+  return Math.min(1, Math.max(0, (run.endsAt - now) / (run.total * 1000)))
+}

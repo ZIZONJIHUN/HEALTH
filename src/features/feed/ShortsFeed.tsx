@@ -6,9 +6,10 @@ import { recordView } from '@/features/history/history'
 import { iconButtonClass } from '@/components/ui/IconButton'
 import { BUTTON_PRIMARY } from '@/components/ui/Button'
 import { FEED_PLAYER_BOX } from '@/features/feed/feedPlayerBox'
-import { autoCompletesOnEnd } from '@/features/feed/routineEnd'
+import { autoCompletesOnEnd, autoStartsRest } from '@/features/feed/routineEnd'
 import { ArrowRight, CaretDown, CaretUp, ICON_WEIGHT, X } from '@/components/ui/icons'
-import { RestPanel, StartRestButton, useRestRun } from '@/features/routines/RestTimerControls'
+import RestOverlay, { type RestNext } from '@/features/routines/RestOverlay'
+import { StartRestButton, useAutoRest, useRestRun } from '@/features/routines/RestTimerControls'
 import type { ShortVideo } from '@/lib/types'
 
 /** 현재 슬라이드 기준 앞뒤 몇 개까지 iframe을 마운트할지. */
@@ -69,6 +70,15 @@ export default function ShortsFeed({
 
   // 휴식은 슬라이드를 넘겨도 이어져야 해서 슬라이드가 아니라 여기서 든다.
   const rest = useRestRun()
+  const [autoRest, setAutoRest] = useAutoRest()
+  /*
+    영상 끝 처리(handleEnded)가 읽는 최신 값. 의존성에 넣으면 쉬기 시작할 때마다 handleEnded 의
+    참조가 바뀌고, FeedSlide 의 종료 감지 구독이 끊겼다 다시 붙는다.
+  */
+  const autoRestRef = useRef({ enabled: autoRest, resting: false, start: rest.start, restFor })
+  useEffect(() => {
+    autoRestRef.current = { enabled: autoRest, resting: rest.run !== null, start: rest.start, restFor }
+  })
 
   // 부르는 쪽이 인라인 화살표를 넘겨도 종료 감지 구독(handleEnded)이 흔들리지 않게 최신 값만 ref 로 든다.
   const onCompleteRef = useRef(onRoutineComplete)
@@ -123,6 +133,14 @@ export default function ShortsFeed({
       if (autoCompletesOnEnd({ routineMode, startIndex: initialIndex, index, lastIndex })) {
         completeRoutine()
       }
+      // 사용자가 켠 경우만, 끝난 운동의 휴식 시간으로 쉬기 시작한다(설계 2026-11-28).
+      const auto = autoRestRef.current
+      if (
+        auto.restFor &&
+        autoStartsRest({ enabled: auto.enabled, routineMode, index, lastIndex, resting: auto.resting })
+      ) {
+        auto.start(auto.restFor(index), index)
+      }
     },
     [routineMode, initialIndex, lastIndex, completeRoutine],
   )
@@ -141,9 +159,15 @@ export default function ShortsFeed({
    * 방법이 없었다. 영상 위로 포커스가 넘어간 뒤(=YouTube iframe 안)에는 키 이벤트가
    * 이쪽으로 오지 않는다. 그건 iframe 경계라 어쩔 수 없고, 화살표 버튼으로 보완한다.
    */
+  // 쉬는 동안 영상은 오버레이 밑에 가려진다. 재생하면 소리만 들리고, 짧은 영상은 휴식 중에 끝나
+  // 휴식이 끝났을 때 운동 대신 "다음으로" 안내가 보인다. 그래서 쉬는 동안은 재생하지 않는다.
+  const resting = rest.run !== null
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      // 휴식 화면이 덮고 있으면 가려진 영상을 넘기지 않는다(Esc 는 오버레이가 받는다).
+      if (resting) return
 
       switch (event.key) {
         case 'ArrowDown':
@@ -168,7 +192,7 @@ export default function ShortsFeed({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [activeIndex, goTo, videos.length])
+  }, [activeIndex, goTo, videos.length, resting])
 
   const atFirst = activeIndex <= 0
   const atLast = activeIndex >= videos.length - 1
@@ -180,12 +204,26 @@ export default function ShortsFeed({
   const showRoutineRow = showFinish || restSeconds != null
   const completeMessage = completeResult ? COMPLETE_MESSAGES[completeResult] : null
   const nextUp = videos.slice(activeIndex + 1, activeIndex + 1 + NEXT_UP_COUNT)
+  // 휴식의 "다음 운동" 은 휴식을 시작한 슬라이드의 다음이다. 쉬는 중 다른 탭에서 루틴이 줄어
+  // 그 항목이 사라졌으면 마지막 운동으로 보여준다.
+  const restFrom = rest.from
+  const restNextVideo = restFrom != null ? videos[restFrom + 1] : undefined
+  const restNext: RestNext | null =
+    restFrom != null && restNextVideo && restFor
+      ? {
+          video: restNextVideo,
+          restSeconds: restFor(restFrom + 1),
+          position: restFrom + 2,
+          count: videos.length,
+        }
+      : null
 
   return (
     // data-feed-root: globals.css 가 이 속성을 보고 바깥 스크롤과 스크롤바 자리를 끈다.
     <div data-feed-root="" className="relative h-dvh bg-black">
       <div
         ref={containerRef}
+        inert={resting}
         className="scrollbar-none h-dvh snap-y snap-mandatory overflow-y-scroll overscroll-contain"
       >
         {videos.map((video, index) => (
@@ -202,7 +240,7 @@ export default function ShortsFeed({
               video={video}
               index={index}
               active={Math.abs(index - activeIndex) <= MOUNT_WINDOW}
-              autoplay={index === activeIndex}
+              autoplay={index === activeIndex && !resting}
               onEnded={handleEnded}
             />
           </div>
@@ -254,18 +292,12 @@ export default function ShortsFeed({
               className="absolute inset-x-0 flex flex-col gap-2 px-4"
               style={{ bottom: 'calc(max(1.5rem, env(safe-area-inset-bottom)) + 4.5rem)' }}
             >
-              {rest.run ? (
-                <RestPanel
-                  run={rest.run}
-                  finished={rest.finished}
-                  onAdjust={rest.adjust}
-                  onSkip={rest.skip}
-                  onElapsed={rest.elapse}
-                />
-              ) : null}
               <div className="flex flex-wrap items-center gap-2">
                 {restSeconds != null ? (
-                  <StartRestButton seconds={restSeconds} onStart={() => rest.start(restSeconds)} />
+                  <StartRestButton
+                    seconds={restSeconds}
+                    onStart={() => rest.start(restSeconds, activeIndex)}
+                  />
                 ) : null}
                 {!showFinish ? null : completeMessage ? (
                   <p
@@ -291,6 +323,23 @@ export default function ShortsFeed({
             </div>
           </div>
         </div>
+      ) : null}
+
+      {rest.run ? (
+        <RestOverlay
+          run={rest.run}
+          finished={rest.finished}
+          next={restNext}
+          autoStart={autoRest}
+          onAutoStart={setAutoRest}
+          onAdjust={rest.adjust}
+          onPreset={rest.restart}
+          onSkip={rest.skip}
+          onElapsed={rest.elapse}
+          onPickNext={() => {
+            if (restFrom != null) goTo(restFrom + 1)
+          }}
+        />
       ) : null}
 
       {endedIndex === activeIndex ? (

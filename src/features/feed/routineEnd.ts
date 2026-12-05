@@ -13,3 +13,19 @@ export function autoCompletesOnEnd(args: {
 }): boolean {
   return args.routineMode && args.startIndex === 0 && args.index === args.lastIndex
 }
+
+/**
+ * 영상이 끝까지 재생됐을 때 휴식을 저절로 시작할지. 사용자가 설정에서 켠 경우만이다(기본 꺼짐 —
+ * 영상을 먼저 보고 세트를 하는 사람에게 영상 끝은 쉬는 때가 아니다).
+ * 마지막 운동의 끝은 루틴을 끝낸 순간이라 쉬지 않는다. 이미 쉬는 중이면(“휴식 끝” 표시 중 포함)
+ * 다시 걸지 않는다 — 남은 시간이 처음으로 되돌아가면 안 된다.
+ */
+export function autoStartsRest(args: {
+  enabled: boolean
+  routineMode: boolean
+  index: number
+  lastIndex: number
+  resting: boolean
+}): boolean {
+  return args.enabled && args.routineMode && args.index !== args.lastIndex && !args.resting
+}

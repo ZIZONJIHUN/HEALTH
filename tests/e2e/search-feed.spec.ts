@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 test('보안 헤더가 응답에 붙는다', async ({ page }) => {
   // 헤더는 화면에 보이지 않아서, 확인하는 테스트가 없으면 설정이 사라져도 아무도 모른다.
@@ -512,4 +512,247 @@ test('재생 중 다른 탭에서 루틴이 줄어도 재생 화면이 살아 �
   await expect(page.getByText('1 / 1')).toBeVisible()
   await expect(page.getByTestId('start-rest')).toBeVisible()
   await expect(page.getByTestId('finish-workout')).toBeVisible()
+})
+
+/**
+ * 검색 결과 앞쪽 count 개를 담은 루틴을 만들고 그 id 를 돌려준다.
+ */
+async function makeRoutine(page: Page, name: string, count: number) {
+  await page.goto('/?q=스쿼트')
+  for (let n = 0; n < count; n += 1) {
+    await page.getByTestId('add-to-routine').nth(n).click()
+    if (n === 0) {
+      await page.getByRole('button', { name: '새 루틴 만들기' }).click()
+      await page.getByLabel('새 루틴 이름').fill(name)
+      await page.getByRole('button', { name: '만들고 담기' }).click()
+    } else {
+      await page.getByRole('button', { name: new RegExp(`^${name}`) }).click()
+    }
+  }
+  const routineId = await page.evaluate(
+    () => JSON.parse(window.localStorage.getItem('health-shorts:routines:v2')!)[0].id as string,
+  )
+  return { routineId }
+}
+
+/** 루틴 n 번째(0부터) 운동 제목. 저장소에서 읽는다 — 카드 문구에 기대지 않게. */
+async function routineTitle(page: Page, n: number): Promise<string> {
+  return page.evaluate(
+    (i) => JSON.parse(window.localStorage.getItem('health-shorts:routines:v2')!)[0].items[i].title as string,
+    n,
+  )
+}
+
+test('휴식은 화면 전체 원형 타이머로 뜨고 다음 운동을 보여준다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '세 운동', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+
+  const panel = page.getByTestId('rest-panel')
+  await expect(panel).toBeVisible()
+  const viewport = page.viewportSize()!
+  const box = (await panel.boundingBox())!
+  expect(Math.round(box.width)).toBe(viewport.width)
+  expect(Math.round(box.height)).toBe(viewport.height)
+  await expect(page.getByTestId('rest-ring')).toBeVisible()
+  await expect(page.getByTestId('rest-next')).toContainText(await routineTitle(page, 1))
+  await expect(page.getByTestId('rest-next')).toContainText('2 / 3')
+
+  // 뒤로·홈 버튼은 덮여 있다 — 나가려면 건너뛰기.
+  const home = (await page.getByTestId('home-button').boundingBox())!
+  const covered = await page.evaluate(
+    ([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="rest-panel"]') !== null,
+    [home.x + home.width / 2, home.y + home.height / 2],
+  )
+  expect(covered).toBe(true)
+})
+
+test('칩을 누르면 그 시간으로 다시 센다 — 루틴 값은 그대로', async ({ page }) => {
+  await page.clock.install()
+  const { routineId } = await makeRoutine(page, '칩 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  const saved = await page.getByTestId('start-rest').innerText()
+  await page.getByTestId('start-rest').click()
+
+  await page.getByRole('button', { name: '2:00', exact: true }).click()
+  await expect(page.getByTestId('rest-panel')).toContainText('2:00')
+  await expect(page.getByRole('button', { name: '2:00', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await page.getByRole('button', { name: '건너뛰기' }).click()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+  await expect(page.getByTestId('start-rest')).toHaveText(saved)
+})
+
+test('다음 운동을 누르면 그 영상으로 넘어가고 휴식은 계속된다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '넘기는 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+  await page.getByTestId('rest-next').click()
+  await expect(page.getByText('2 / 3')).toBeVisible()
+  await expect(page.getByTestId('rest-panel')).toBeVisible()
+})
+
+test('마지막 운동에서 쉬면 마지막 운동이에요', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '끝 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=1`)
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByTestId('rest-panel')).toContainText('마지막 운동이에요')
+  await expect(page.getByTestId('rest-next')).toHaveCount(0)
+})
+
+test('쉬는 중 다른 탭에서 다음 운동이 빠지면 마지막 운동이에요', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '줄어드는 휴식', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByTestId('rest-next')).toBeVisible()
+
+  await page.evaluate(() => {
+    const key = 'health-shorts:routines:v2'
+    const routines = JSON.parse(window.localStorage.getItem(key)!)
+    routines[0].items = routines[0].items.slice(0, 1)
+    window.localStorage.setItem(key, JSON.stringify(routines))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+  })
+  await expect(page.getByTestId('rest-panel')).toContainText('마지막 운동이에요')
+})
+
+test('좁은 화면에서도 시간 칩이 한 줄이다', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  const { routineId } = await makeRoutine(page, '좁은 루틴', 1)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByRole('button', { name: '3:00', exact: true })).toBeVisible()
+  // 한 번에 잰다 — 오버레이가 들어오는 애니메이션 중에 하나씩 재면 칩마다 y 가 다르게 읽힌다.
+  const boxes = await page.evaluate(() =>
+    ['0:30', '1:00', '1:30', '2:00', '3:00'].map((name) => {
+      const chip = [...document.querySelectorAll('[data-testid="rest-panel"] button')].find(
+        (el) => el.textContent === name,
+      )!
+      const rect = chip.getBoundingClientRect()
+      return { top: Math.round(rect.top), right: rect.right }
+    }),
+  )
+  expect(new Set(boxes.map((b) => b.top)).size).toBe(1)
+  for (const box of boxes) expect(box.right).toBeLessThanOrEqual(360)
+})
+
+/**
+ * YouTube 임베드 대신 끝 신호를 마음대로 보낼 수 있는 가짜 플레이어를 띄운다.
+ * useVideoEnded 의 규약(readPlayerMessage)을 그대로 따른다: 부모가 보낸 'listening' 의 id 로
+ * infoDelivery 를 돌려보내고, playerState 0 이 "끝" 이다. 주소가 youtube.com 이라 origin 검사도 통과한다.
+ */
+async function fakeYouTubePlayer(page: Page) {
+  await page.route('https://www.youtube.com/embed/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><script>
+        let id = null
+        const send = (state) =>
+          parent.postMessage(JSON.stringify({ id, event: 'infoDelivery', info: { playerState: state } }), '*')
+        addEventListener('message', (event) => {
+          try {
+            const data = JSON.parse(event.data)
+            if (data.event === 'listening') { id = data.id; send(1) }
+          } catch {}
+        })
+        window.__ready = () => id !== null
+        window.__endVideo = () => send(0)
+      </script>`,
+    }),
+  )
+}
+
+/** index 번째 슬라이드의 영상을 끝낸다. 그 슬라이드가 지금 재생 중이어야 한다(autoplay iframe). */
+async function endVideo(page: Page, index: number) {
+  const iframe = page.getByTestId('feed-slide').nth(index).locator('iframe[src*="autoplay=1"]')
+  const frame = (await (await iframe.elementHandle())!.contentFrame())!
+  await expect.poll(() => frame.evaluate(() => (window as unknown as { __ready(): boolean }).__ready())).toBe(true)
+  await frame.evaluate(() => (window as unknown as { __endVideo(): void }).__endVideo())
+}
+
+/** 타이머를 열어 자동 시작 체크를 켜거나 끄고 닫는다. */
+async function setAutoRest(page: Page, on: boolean) {
+  await page.getByTestId('start-rest').click()
+  await page.getByLabel('영상이 끝나면 휴식 자동 시작').setChecked(on)
+  await page.getByRole('button', { name: '건너뛰기' }).click()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+}
+
+test('자동 시작을 켜면 영상이 끝날 때 휴식이 시작된다', async ({ page }) => {
+  await fakeYouTubePlayer(page)
+  const { routineId } = await makeRoutine(page, '자동 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await setAutoRest(page, true)
+
+  await endVideo(page, 0)
+  await expect(page.getByTestId('rest-panel')).toBeVisible()
+  await expect(page.getByTestId('rest-next')).toContainText(await routineTitle(page, 1))
+})
+
+test('자동 시작은 새로고침 뒤에도 켜져 있다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '기억 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await setAutoRest(page, true)
+  await page.reload()
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByLabel('영상이 끝나면 휴식 자동 시작')).toBeChecked()
+})
+
+test('꺼져 있으면 영상이 끝나도 휴식이 뜨지 않는다', async ({ page }) => {
+  await fakeYouTubePlayer(page)
+  const { routineId } = await makeRoutine(page, '수동 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await endVideo(page, 0)
+  // 끝 신호가 처리됐다는 표시(다음 영상 안내)가 뜬 뒤에도 휴식은 없다.
+  await expect(page.getByTestId('next-up')).toBeVisible()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+})
+
+test('마지막 운동이 끝나면 자동 휴식 대신 루틴 완료', async ({ page }) => {
+  await fakeYouTubePlayer(page)
+  const { routineId } = await makeRoutine(page, '완료 루틴', 2)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await setAutoRest(page, true)
+  await expect(async () => {
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByText('2 / 2')).toBeVisible({ timeout: 1000 })
+  }).toPass()
+
+  await endVideo(page, 1)
+  await expect(page.getByTestId('workout-recorded')).toBeVisible()
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
+})
+
+test('쉬는 동안에는 가려진 영상이 재생되지 않고, 휴식이 끝나면 다시 재생된다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '멈춤 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(1)
+
+  await page.getByTestId('start-rest').click()
+  await expect(page.getByTestId('rest-panel')).toBeVisible()
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(0)
+  // 다음 운동으로 넘겨도 가려진 채로 재생되지 않는다.
+  await page.getByTestId('rest-next').click()
+  await expect(page.getByText('2 / 3')).toBeVisible()
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '건너뛰기' }).click()
+  await expect(page.locator('iframe[src*="autoplay=1"]')).toHaveCount(1)
+})
+
+test('휴식 화면은 키보드로도 대화상자처럼 동작한다', async ({ page }) => {
+  const { routineId } = await makeRoutine(page, '키보드 루틴', 3)
+  await page.goto(`/feed?routine=${routineId}&i=0`)
+  await page.getByTestId('start-rest').click()
+
+  await expect(page.getByRole('button', { name: '건너뛰기' })).toBeFocused()
+  await expect(page.getByTestId('rest-panel')).toHaveAttribute('aria-modal', 'true')
+  // 가려진 영상은 화살표로 넘어가지 않는다.
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByText('1 / 3')).toBeVisible()
+  // Esc 는 건너뛰기와 같다.
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('rest-panel')).toHaveCount(0)
 })

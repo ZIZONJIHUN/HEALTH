@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { adjustRest, remaining, startRest } from '@/features/routines/restTimer'
+import { REST_CHIPS } from '@/features/routines/rest'
+import { adjustRest, remaining, restFraction, startRest } from '@/features/routines/restTimer'
 
 describe('restTimer', () => {
   it('끝나는 시각 기준으로 남은 시간을 센다', () => {
@@ -31,5 +32,20 @@ describe('restTimer', () => {
   it('total 은 시작값과 조절을 반영한다', () => {
     expect(startRest(90, 1_000)).toEqual({ endsAt: 91_000, total: 90 })
     expect(adjustRest(startRest(60, 0), 10, 0).total).toBe(70)
+  })
+})
+
+describe('restFraction', () => {
+  it('원 비율은 남은 시간 ÷ 전체 시간이고 0..1 을 벗어나지 않는다', () => {
+    const run = startRest(90, 0)
+    expect(restFraction(run, 0)).toBe(1)
+    expect(restFraction(run, 45_000)).toBeCloseTo(0.5)
+    expect(restFraction(run, 200_000)).toBe(0)
+    // ±10초로 total 이 바뀌면 그 값을 분모로 쓴다
+    expect(restFraction(adjustRest(run, 10, 0), 0)).toBe(1)
+  })
+
+  it('시간 칩은 30·60·90·120·180초', () => {
+    expect(REST_CHIPS).toEqual([30, 60, 90, 120, 180])
   })
 })
